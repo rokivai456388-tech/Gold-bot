@@ -2129,6 +2129,11 @@ async function launchGroup(){
                 _renderLaunchProgress(pd.create_meta || {}, count);
                 if(!pd.creating && (Date.now() - _launchStartedAt) > 1200){
                     finished = true;
+                    if(pd.create_meta && pd.create_meta.failed){
+                        toast(pd.create_meta.error || "Bot creation failed. Try again.", "error");
+                        closeLaunchModal();
+                        return;
+                    }
                     document.getElementById("lm-s1").className = "lm-st done";
                     document.getElementById("lm-s2").className = "lm-st done";
                     document.getElementById("lm-s3").className = "lm-st done";
@@ -2161,7 +2166,7 @@ async function loadHistory(){
         }
         box.innerHTML = d.history.map(h => {
             const ts = h.at ? new Date(h.at*1000).toLocaleString() : "—";
-            return `<div class="tx-row">
+            return `<div class="tx-row" style="cursor:pointer" onclick="openHistoryGuild('${esc(String(h.clan_id||h.guild_id))}','${esc(h.region||"BD")}')">
                 <div class="tx-ic out"><i class="fa-solid fa-users"></i></div>
                 <div class="tx-info">
                     <div class="tx-title">${esc(h.guild_name || "Guild " + h.guild_id)}</div>
@@ -2171,6 +2176,14 @@ async function loadHistory(){
             </div>`;
         }).join("");
     }catch(e){}
+}
+
+function openHistoryGuild(clanId, region){
+    const homeBtn = document.querySelector('.nav-btn[data-tab="home"]');
+    switchTab("home", homeBtn);
+    const c = document.getElementById("g-clan"); if(c) c.value = clanId;
+    const r = document.getElementById("g-region"); if(r) r.value = region;
+    loadBots();
 }
 
 // Password

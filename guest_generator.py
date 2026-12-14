@@ -113,13 +113,27 @@ def get_major_base(region, is_ghost=False):
 # ─────────────────────────────────────────────────────────────────────────────
 HTTP_TIMEOUT  = (4, 10)
 FAIL_WAIT     = 0.12
-MAX_RETRIES   = 5
+MAX_RETRIES   = 8
 POOL_CONN     = 500
 POOL_MAX      = 1000
 PROXY_COOLDOWN_429 = 3
-REGISTER_SPACING   = 0.4   # min seconds between guest-register calls (all workers)
+REGISTER_SPACING   = 1.0   # min seconds between guest-register calls (all workers)
 _REG_GATE_LOCK = threading.Lock()
 _REG_NEXT_AT = [0.0]
+_REG_PENALTY = [0.0]       # current adaptive back-off after 429/503 (shared by all workers)
+
+
+def _register_penalize(base):
+    """Rate-limited: push EVERY worker back, escalating, instead of hammering the blocked IP."""
+    with _REG_GATE_LOCK:
+        _REG_PENALTY[0] = min(45.0, max(base, _REG_PENALTY[0] * 1.8))
+        _REG_NEXT_AT[0] = max(_REG_NEXT_AT[0], time.time() + _REG_PENALTY[0])
+        return _REG_PENALTY[0]
+
+
+def _register_ok():
+    with _REG_GATE_LOCK:
+        _REG_PENALTY[0] = 0.0
 
 
 def _register_gate():
@@ -650,14 +664,15 @@ def register_one(worker_id, region="BD", is_ghost=False, active_mode=True,
 
             if r.status_code == 429:
                 print(f"[GEN] worker {worker_id}: register rate-limited (429)", flush=True)
-                time.sleep(PROXY_COOLDOWN_429 * random.uniform(0.6, 1.4)); continue
+                _register_penalize(6.0); continue
             if r.status_code == 503:
                 print(f"[GEN] worker {worker_id}: register unavailable (503)", flush=True)
-                time.sleep(PROXY_COOLDOWN_503); continue
+                _register_penalize(8.0); continue
             if r.status_code != 200:
                 raise Exception(f"reg HTTP {r.status_code}")
 
             uid = r.json()["data"]["uid"]
+            _register_ok()
 
             dev_id = f"02-{uuid.uuid4()}"
             grant_body = {
