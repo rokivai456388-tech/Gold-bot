@@ -2682,6 +2682,28 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
             )
         )
 
+        # Top up: Garena sometimes rejects a registration, leaving the squad short (3/4).
+        # Keep generating only the missing bots until the squad is full.
+        topup_round = 0
+        while accounts and len(accounts) < count and topup_round < 6:
+            topup_round += 1
+            missing_n = count - len(accounts)
+            _prog(f"[GEN] Squad has {len(accounts)}/{count} bots, generating {missing_n} more (round {topup_round}/6)...")
+            await asyncio.sleep(1.5 * topup_round)
+            extra = await loop.run_in_executor(
+                None,
+                lambda n=missing_n: AccountGenerator.generate_batch(
+                    count=n,
+                    region=region,
+                    prefix="YASIN_BHAI_",
+                    active_mode=True,
+                    callback=_prog
+                )
+            )
+            accounts.extend(extra or [])
+        if accounts and len(accounts) < count:
+            _prog(f"[WARN] Could only create {len(accounts)}/{count} bots after retries.")
+
         if not accounts:
             _prog("[ERR] Account generation failed. Please try again.")
             bot_state.create_meta["active"] = False
