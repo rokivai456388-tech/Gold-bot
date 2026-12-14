@@ -884,7 +884,7 @@ class AccountGenerator:
         # Retry wave — anything that's still None
         missing = [i for i, a in enumerate(accounts) if a is None]
         retry_round = 0
-        while missing and retry_round < 3:
+        while missing and retry_round < 6:
             retry_round += 1
             _cb(f"[GEN] Retry round {retry_round}: {len(missing)} account(s) left...")
             time.sleep(0.4)
