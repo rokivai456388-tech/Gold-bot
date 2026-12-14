@@ -117,6 +117,19 @@ MAX_RETRIES   = 5
 POOL_CONN     = 500
 POOL_MAX      = 1000
 PROXY_COOLDOWN_429 = 8
+REGISTER_SPACING   = 1.2   # min seconds between guest-register calls (all workers)
+_REG_GATE_LOCK = threading.Lock()
+_REG_NEXT_AT = [0.0]
+
+
+def _register_gate():
+    """Space guest-register calls apart so parallel workers don't burst one IP."""
+    with _REG_GATE_LOCK:
+        now = time.time()
+        wait = _REG_NEXT_AT[0] - now
+        _REG_NEXT_AT[0] = max(now, _REG_NEXT_AT[0]) + REGISTER_SPACING
+    if wait > 0:
+        time.sleep(wait)
 PROXY_COOLDOWN_503 = 15
 
 LOGIN_RETRY_WAIT   = 0.28
@@ -629,6 +642,7 @@ def register_one(worker_id, region="BD", is_ghost=False, active_mode=True,
             )
             reg_sig = hmac.new(MAIN_KEY, reg_body.encode(), hashlib.sha256).hexdigest()
 
+            _register_gate()
             r = session.post(URL_GUEST_REGISTER,
                              headers={**HEADERS_MSDK, "Authorization": "Signature " + reg_sig},
                              data=reg_body, verify=False,
@@ -636,7 +650,7 @@ def register_one(worker_id, region="BD", is_ghost=False, active_mode=True,
 
             if r.status_code == 429:
                 print(f"[GEN] worker {worker_id}: register rate-limited (429)", flush=True)
-                time.sleep(PROXY_COOLDOWN_429); continue
+                time.sleep(PROXY_COOLDOWN_429 * random.uniform(0.6, 1.4)); continue
             if r.status_code == 503:
                 print(f"[GEN] worker {worker_id}: register unavailable (503)", flush=True)
                 time.sleep(PROXY_COOLDOWN_503); continue
