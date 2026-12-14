@@ -294,6 +294,10 @@ START_MATCH_INTERVAL = 0.15
 NEW_MATCH_DELAY = 0.05
 MAX_MATCH_DURATION = 1500
 MATCH_IDLE_TIMEOUT = 30.0
+# Leader starts a new BR search every this many seconds (6s ~ 10/min ~ 200 per 20 min)
+MATCH_START_INTERVAL = 6.0
+# Re-invite a squad bot that has received no match for this many seconds
+LAGGING_BOT_REINVITE_AFTER = 45.0
 
 TEAM_PEER_WAIT_TIMEOUT = 10.0
 TEAM_CREATE_WAIT = 0.2
@@ -2252,11 +2256,13 @@ async def run_account_worker(account_data: dict, auth_uid: str, region_override:
             "status": "LOBBY",
             "main_work_unlocked": False,
             "gate_leader_uid": None,
+            "last_match_at": {},
         }
 
     team_state = _team_states[group_id]
     if "main_work_unlocked" not in team_state:
         team_state["main_work_unlocked"] = False
+    team_state.setdefault("last_match_at", {})
 
     # Elect one gate runner for the group before any matchmaking coordinator starts.
     async with team_state["lock"]:
@@ -2334,18 +2340,34 @@ async def run_account_worker(account_data: dict, auth_uid: str, region_override:
 
             await asyncio.sleep(TEAM_CREATE_WAIT)
 
-            # Invite other 3 bots in group
-            invite_targets = [int(p["account_id"]) for u, p in peers_copy.items() if u != uid_str and str(p.get("account_id")).isdigit()]
-            for tuid in invite_targets:
-                try:
-                    inv = invite_player_in_team(tuid, key, iv, region=region)
-                    if not writer.is_closing():
-                        writer.write(inv)
-                        await writer.drain()
-                    bot_state.log(f"[TEAM {group_id}] Invited bot UID {tuid}", "info")
-                except Exception:
-                    pass
-                await asyncio.sleep(0.02)
+            # Invite the other bots in the group. Re-run every cycle for bots that joined
+            # late or stopped receiving matches, so all bots stay in the squad.
+            invited_at: Dict[str, float] = {}
+
+            async def _invite_missing():
+                async with team_state["lock"]:
+                    peers_now = dict(team_state["peers"])
+                now = time.time()
+                for u, p in peers_now.items():
+                    if u == uid_str or not str(p.get("account_id")).isdigit():
+                        continue
+                    last_seen = team_state["last_match_at"].get(u, 0.0)
+                    never_invited = u not in invited_at
+                    lagging = (now - max(last_seen, invited_at.get(u, 0.0))) > LAGGING_BOT_REINVITE_AFTER
+                    if not (never_invited or lagging):
+                        continue
+                    try:
+                        inv = invite_player_in_team(int(p["account_id"]), key, iv, region=region)
+                        if not writer.is_closing():
+                            writer.write(inv)
+                            await writer.drain()
+                            invited_at[u] = now
+                            bot_state.log(f"[TEAM {group_id}] Invited bot UID {p['account_id']}", "info")
+                    except Exception:
+                        pass
+                    await asyncio.sleep(0.02)
+
+            await _invite_missing()
 
             # Loop sending ready and match start without spamming active search
             last_start_at = 0.0
@@ -2354,8 +2376,9 @@ async def run_account_worker(account_data: dict, auth_uid: str, region_override:
                     if bot_state.is_paused(uid_str):
                         return
                     await asyncio.sleep(0.4)
-                if (time.time() - last_start_at) >= 12.0:
+                if (time.time() - last_start_at) >= MATCH_START_INTERVAL:
                     try:
+                        await _invite_missing()
                         rdy = ready_for_game(int(account_id), key, iv, region=region)
                         if not writer.is_closing():
                             writer.write(rdy)
@@ -2539,6 +2562,7 @@ async def run_account_worker(account_data: dict, auth_uid: str, region_override:
                             client_version="1.132.21",
                         )
 
+                        team_state["last_match_at"][uid_str] = time.time()
                         match_index = await _inc_match(uid_str)
                         bot_state.increment_match_started()
                         bot_state.update_status(uid_str, "IN_MATCH", await _get_match_count(uid_str))
