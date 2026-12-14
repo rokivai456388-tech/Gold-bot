@@ -294,6 +294,9 @@ START_MATCH_INTERVAL = 0.15
 NEW_MATCH_DELAY = 0.05
 MAX_MATCH_DURATION = 1500
 MATCH_IDLE_TIMEOUT = 30.0
+# Count a match (and its glory) once it has been live and receiving server data this long,
+# instead of waiting for the full match to end (matches can run many minutes).
+MATCH_COUNT_AFTER = 12.0
 # Leader starts a new BR search every this many seconds (6s ~ 10/min ~ 200 per 20 min)
 MATCH_START_INTERVAL = 6.0
 # Re-invite a squad bot that has received no match for this many seconds
@@ -1767,7 +1770,15 @@ async def play_game(server_ip_port: str, thunder: str, sharma: str, udp_key: str
     sock = None
     uid_str = str(account_id)
     completed = False
+    counted = False
     stop_event = asyncio.Event()
+
+    async def _count_once():
+        nonlocal counted
+        if counted:
+            return
+        counted = True
+        await add_glory(1)
 
     try:
         if ":" not in server_ip_port:
@@ -1830,19 +1841,21 @@ async def play_game(server_ip_port: str, thunder: str, sharma: str, udp_key: str
                 resp, _ = await asyncio.wait_for(loop.sock_recvfrom(sock, 65535), timeout=2.0)
                 if resp:
                     last_activity = time.time()
+                    if not counted and (time.time() - t0) >= MATCH_COUNT_AFTER:
+                        await _count_once()
                     if len(resp) > 8:
                         # Inspect frame CMD
                         cmd = resp[2] | (resp[3] << 8) if len(resp) >= 4 else 0
                         if cmd in [103, 107]:
                             bot_state.log(f"[MATCH #{match_index}] Server Match Finished! (CMD: {cmd})", "success")
                             completed = True
-                            await add_glory(1)
+                            await _count_once()
                             break
             except asyncio.TimeoutError:
                 if time.time() - last_activity > MATCH_IDLE_TIMEOUT:
                     bot_state.log(f"[MATCH #{match_index}] Natural Match Complete (Idle Timeout)", "success")
                     completed = True
-                    await add_glory(1)
+                    await _count_once()
                     break
             except Exception:
                 await asyncio.sleep(0.5)
@@ -1861,7 +1874,7 @@ async def play_game(server_ip_port: str, thunder: str, sharma: str, udp_key: str
             except Exception:
                 pass
         await _dec_match(uid_str)
-        if completed:
+        if completed or counted:
             bot_state.increment_match(uid_str)
             if on_match_complete:
                 try:
