@@ -2720,7 +2720,22 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
         if not accounts:
             _prog("[ERR] Account generation failed. Please try again.")
             bot_state.create_meta["active"] = False
+            bot_state.create_meta["failed"] = True
+            bot_state.create_meta["error"] = "Garena is rate-limiting account creation right now (429). Wait 1-2 minutes and try again."
             return []
+
+        if owner_username:
+            try:
+                _users = load_users()
+                _uu = _users.get(owner_username)
+                if _uu is not None:
+                    _uu.setdefault("guilds", []).append({
+                        "guild_id": str(clan_id), "clan_id": str(clan_id),
+                        "count": len(accounts), "region": region, "at": time.time(),
+                    })
+                    save_users(_users)
+            except Exception as _e:
+                bot_state.log(f"[HISTORY] save failed: {_e}", "error")
 
         bot_state.create_meta["done"] = len(accounts)
         bot_state.create_meta["step"] = 3
@@ -2830,6 +2845,8 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
 
     except Exception as e:
         _prog(f"[ERR] Error during squad creation: {e}")
+        bot_state.create_meta["failed"] = True
+        bot_state.create_meta["error"] = f"Error: {e}"
         return []
     finally:
         bot_state.creating = False
@@ -3264,14 +3281,6 @@ async def api_start_guild(request):
     users = load_users()
     u = _ensure_user(users, s)
     # No coin system: no balance check, no deduction.
-    u.setdefault("guilds", []).append({
-        "guild_id": guild_id,
-        "clan_id": guild_id,
-        "count": count,
-        "region": region,
-        "at": time.time()
-    })
-    save_users(users)
     asyncio.create_task(create_four_accounts(region, guild_id, count, "YASIN_", owner_username=s["username"]))
     return aiohttp.web.json_response({"ok": True})
 
