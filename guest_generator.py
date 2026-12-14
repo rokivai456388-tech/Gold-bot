@@ -635,8 +635,10 @@ def register_one(worker_id, region="BD", is_ghost=False, active_mode=True,
                              timeout=HTTP_TIMEOUT)
 
             if r.status_code == 429:
+                print(f"[GEN] worker {worker_id}: register rate-limited (429)", flush=True)
                 time.sleep(PROXY_COOLDOWN_429); continue
             if r.status_code == 503:
+                print(f"[GEN] worker {worker_id}: register unavailable (503)", flush=True)
                 time.sleep(PROXY_COOLDOWN_503); continue
             if r.status_code != 200:
                 raise Exception(f"reg HTTP {r.status_code}")
@@ -794,8 +796,10 @@ def register_one(worker_id, region="BD", is_ghost=False, active_mode=True,
             return acc
 
         except requests.exceptions.Timeout:
+            print(f"[GEN] worker {worker_id} attempt {attempt}/{MAX_RETRIES}: timeout", flush=True)
             time.sleep(FAIL_WAIT)
-        except Exception:
+        except Exception as e:
+            print(f"[GEN] worker {worker_id} attempt {attempt}/{MAX_RETRIES}: {type(e).__name__}: {e}", flush=True)
             time.sleep(FAIL_WAIT)
 
     return None
