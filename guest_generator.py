@@ -116,8 +116,8 @@ FAIL_WAIT     = 0.12
 MAX_RETRIES   = 5
 POOL_CONN     = 500
 POOL_MAX      = 1000
-PROXY_COOLDOWN_429 = 8
-REGISTER_SPACING   = 1.2   # min seconds between guest-register calls (all workers)
+PROXY_COOLDOWN_429 = 3
+REGISTER_SPACING   = 0.4   # min seconds between guest-register calls (all workers)
 _REG_GATE_LOCK = threading.Lock()
 _REG_NEXT_AT = [0.0]
 
@@ -130,7 +130,7 @@ def _register_gate():
         _REG_NEXT_AT[0] = max(now, _REG_NEXT_AT[0]) + REGISTER_SPACING
     if wait > 0:
         time.sleep(wait)
-PROXY_COOLDOWN_503 = 15
+PROXY_COOLDOWN_503 = 5
 
 LOGIN_RETRY_WAIT   = 0.28
 REGION_RETRY_WAIT  = 0.5
