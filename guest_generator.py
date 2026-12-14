@@ -117,23 +117,12 @@ MAX_RETRIES   = 8
 POOL_CONN     = 500
 POOL_MAX      = 1000
 PROXY_COOLDOWN_429 = 3
-REGISTER_SPACING   = 1.0   # min seconds between guest-register calls (all workers)
+REGISTER_SPACING   = 1.5   # min seconds between guest-register calls (all workers)
+REGISTER_DEADLINE  = 300   # give up on one bot after this many seconds of 429s
+# Garena allows ~3 guest registrations per ~60s per IP (measured); 429s do not
+# extend the window, so we just keep polling gently until the window reopens.
 _REG_GATE_LOCK = threading.Lock()
 _REG_NEXT_AT = [0.0]
-_REG_PENALTY = [0.0]       # current adaptive back-off after 429/503 (shared by all workers)
-
-
-def _register_penalize(base):
-    """Rate-limited: push EVERY worker back, escalating, instead of hammering the blocked IP."""
-    with _REG_GATE_LOCK:
-        _REG_PENALTY[0] = min(45.0, max(base, _REG_PENALTY[0] * 1.8))
-        _REG_NEXT_AT[0] = max(_REG_NEXT_AT[0], time.time() + _REG_PENALTY[0])
-        return _REG_PENALTY[0]
-
-
-def _register_ok():
-    with _REG_GATE_LOCK:
-        _REG_PENALTY[0] = 0.0
 
 
 def _register_gate():
@@ -647,7 +636,10 @@ def register_one(worker_id, region="BD", is_ghost=False, active_mode=True,
         account_ip = (random.choice(BD_IPS) if region_upper == "BD"
                       else random.choice(INDIAN_IPS))
 
-    for attempt in range(1, MAX_RETRIES + 1):
+    attempt = 0
+    deadline = time.time() + REGISTER_DEADLINE
+    while attempt < MAX_RETRIES and time.time() < deadline:
+        attempt += 1
         try:
             password = gen_password()
             reg_body = json.dumps(
@@ -663,16 +655,15 @@ def register_one(worker_id, region="BD", is_ghost=False, active_mode=True,
                              timeout=HTTP_TIMEOUT)
 
             if r.status_code == 429:
-                print(f"[GEN] worker {worker_id}: register rate-limited (429)", flush=True)
-                _register_penalize(6.0); continue
+                pass
+                attempt -= 1; continue
             if r.status_code == 503:
                 print(f"[GEN] worker {worker_id}: register unavailable (503)", flush=True)
-                _register_penalize(8.0); continue
+                attempt -= 1; time.sleep(2); continue
             if r.status_code != 200:
                 raise Exception(f"reg HTTP {r.status_code}")
 
             uid = r.json()["data"]["uid"]
-            _register_ok()
 
             dev_id = f"02-{uuid.uuid4()}"
             grant_body = {
@@ -837,6 +828,53 @@ def register_one(worker_id, region="BD", is_ghost=False, active_mode=True,
 # ─────────────────────────────────────────────────────────────────────────────
 #  PUBLIC API — AccountGenerator (PARALLEL)
 # ─────────────────────────────────────────────────────────────────────────────
+_POOL = []                 # pre-generated spare accounts: (created_at, region, account)
+_POOL_LOCK = threading.Lock()
+POOL_TARGET = 8
+POOL_MAX_AGE = 15 * 60
+_POOL_BUSY = threading.Event()   # set while a user launch is generating: pool refill yields
+
+
+def _pool_take(region, n):
+    out = []
+    now = time.time()
+    with _POOL_LOCK:
+        _POOL[:] = [e for e in _POOL if now - e[0] < POOL_MAX_AGE]
+        for e in list(_POOL):
+            if len(out) >= n:
+                break
+            if e[1] == region:
+                _POOL.remove(e)
+                out.append(e[2])
+    return out
+
+
+def start_pool_refill(region="BD"):
+    """Background: keep spare accounts ready so a launch is instant instead of
+    waiting on Garena's ~3-per-minute register limit."""
+    def _loop():
+        while True:
+            try:
+                with _POOL_LOCK:
+                    now = time.time()
+                    _POOL[:] = [e for e in _POOL if now - e[0] < POOL_MAX_AGE]
+                    have = sum(1 for e in _POOL if e[1] == region)
+                if have >= POOL_TARGET or _POOL_BUSY.is_set():
+                    time.sleep(5); continue
+                acc = register_one(0, region, active_mode=True,
+                                   account_ip=pick_unique_ips(region, 1)[0])
+                if acc:
+                    with _POOL_LOCK:
+                        _POOL.append((time.time(), region, acc))
+                    print(f"[POOL] spare account ready ({have+1}/{POOL_TARGET})", flush=True)
+                else:
+                    time.sleep(10)
+            except Exception as e:
+                print(f"[POOL] error: {e}", flush=True)
+                time.sleep(15)
+    threading.Thread(target=_loop, daemon=True, name="acct-pool").start()
+
+
 class AccountGenerator:
     """
     Ultra-fast parallel generator.
@@ -855,6 +893,27 @@ class AccountGenerator:
 
         count = int(count)
         t_start = time.time()
+        _POOL_BUSY.set()
+        try:
+            return AccountGenerator._generate(count, region_str, is_ghost, active_mode, callback, t_start)
+        finally:
+            _POOL_BUSY.clear()
+
+    @staticmethod
+    def _generate(count, region_str, is_ghost, active_mode, callback, t_start):
+        pooled = [] if is_ghost else _pool_take(region_str, count)
+        if pooled:
+            if callback:
+                callback(f"[GEN] Using {len(pooled)} ready account(s) from pool")
+            if len(pooled) >= count:
+                return pooled[:count]
+            rest = AccountGenerator._generate_fresh(count - len(pooled), region_str, is_ghost,
+                                                    active_mode, callback, t_start)
+            return pooled + rest
+        return AccountGenerator._generate_fresh(count, region_str, is_ghost, active_mode, callback, t_start)
+
+    @staticmethod
+    def _generate_fresh(count, region_str, is_ghost, active_mode, callback, t_start):
 
         def _cb(msg):
             if callback:
@@ -899,7 +958,7 @@ class AccountGenerator:
         # Retry wave — anything that's still None
         missing = [i for i, a in enumerate(accounts) if a is None]
         retry_round = 0
-        while missing and retry_round < 3:
+        while missing and retry_round < 4:
             retry_round += 1
             _cb(f"[GEN] Retry round {retry_round}: {len(missing)} account(s) left...")
             time.sleep(0.4)
