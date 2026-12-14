@@ -4386,6 +4386,11 @@ async def main():
     print_colored("        Modern Web System - Free Fire AuYASINation        ", Colors.CYAN)
     print_colored("========================================================", Colors.MAGENTA)
 
+    try:
+        from guest_generator import start_pool_refill
+        start_pool_refill("BD")
+    except Exception as _e:
+        print(f"[POOL] not started: {_e}")
     app = create_web_app()
     runner = aiohttp.web.AppRunner(app)
     await runner.setup()
