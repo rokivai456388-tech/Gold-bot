@@ -681,24 +681,35 @@ def register_one(worker_id, region="BD", is_ghost=False, active_mode=True,
             open_id      = gd["open_id"]
 
             nick = gen_nickname()
-            reg_msg = {
-                '1': nick, '2': access_token.encode(), '3': open_id.encode(),
-                '5': 102000007, '6': 4, '7': 1, '13': 1,
-                '14': encode_f14(open_id), '15': lang_code.encode(),
-                '16': 2, '20': GAME_VERSION.encode(), '21': 1, '22': FIELD_22,
-            }
-            rr = session.post(url_register, headers=hdr,
-                              data=enc_aes(blackboxprotobuf.encode_message(reg_msg, typedef_reg)),
-                              verify=False, timeout=HTTP_TIMEOUT)
-            if rr.status_code != 200:
-                raise Exception(f"majorreg HTTP {rr.status_code}")
-
-            res, _ = blackboxprotobuf.decode_message(rr.content)
             account_id = None
-            if isinstance(res, dict):
-                account_id = res.get('3') or res.get(b'3') or res.get(3)
+            res = None
+            # Garena answers a taken/invalid nickname with only a suggested name (field 9):
+            # retry MajorRegister with the SAME guest account instead of burning a new
+            # guest-register (those are limited to ~3 per minute per IP).
+            for _nick_try in range(8):
+                reg_msg = {
+                    '1': nick, '2': access_token.encode(), '3': open_id.encode(),
+                    '5': 102000007, '6': 4, '7': 1, '13': 1,
+                    '14': encode_f14(open_id), '15': lang_code.encode(),
+                    '16': 2, '20': GAME_VERSION.encode(), '21': 1, '22': FIELD_22,
+                }
+                rr = session.post(url_register, headers=hdr,
+                                  data=enc_aes(blackboxprotobuf.encode_message(reg_msg, typedef_reg)),
+                                  verify=False, timeout=HTTP_TIMEOUT)
+                if rr.status_code != 200:
+                    print(f"[GEN] majorreg HTTP {rr.status_code} body={rr.content[:60]!r} nick={nick!r}", flush=True)
+                    if _nick_try < 7:
+                        nick = gen_nickname(); time.sleep(0.3); continue
+                    raise Exception(f"majorreg HTTP {rr.status_code}")
+                res, _ = blackboxprotobuf.decode_message(rr.content)
+                if isinstance(res, dict):
+                    account_id = res.get('3') or res.get(b'3') or res.get(3)
+                if account_id:
+                    break
+                nick = gen_nickname()
+                time.sleep(0.3)
             if not account_id:
-                raise Exception("no account_id from MajorRegister")
+                raise Exception(f"no account_id from MajorRegister: {str(res)[:160]}")
 
             jwt_token  = ""
             server_url = ""
@@ -830,7 +841,7 @@ def register_one(worker_id, region="BD", is_ghost=False, active_mode=True,
 # ─────────────────────────────────────────────────────────────────────────────
 _POOL = []                 # pre-generated spare accounts: (created_at, region, account)
 _POOL_LOCK = threading.Lock()
-POOL_TARGET = 8
+POOL_TARGET = 12
 POOL_MAX_AGE = 15 * 60
 _POOL_BUSY = threading.Event()   # set while a user launch is generating: pool refill yields
 

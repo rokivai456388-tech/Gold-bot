@@ -2668,7 +2668,7 @@ async def create_four_accounts(region: str, clan_id: str, count: int = 4, passwo
         if any(k in low for k in ("generated", "active guest", "account ", "saving", "token")):
             bot_state.create_meta["step"] = max(2, bot_state.create_meta.get("step", 2))
         import re as _re
-        m = _re.search(r"(\d+)\s*/\s*(\d+)", str(s))
+        m = _re.search(r"(\d+)\s*/\s*(\d+)", str(s)) if "generated" in low else None
         if m:
             try:
                 bot_state.create_meta["done"] = min(count, int(m.group(1)))
